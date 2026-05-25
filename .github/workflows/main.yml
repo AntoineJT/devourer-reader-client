@@ -3,10 +3,10 @@ name: 'publish'
 on:
   workflow_dispatch:
     inputs:
-        version:
-          description: 'Version number'
-          required: true
-          type: string
+      version:
+        description: 'Version number'
+        required: true
+        type: string
 
 jobs:
   publish-tauri:
@@ -18,37 +18,109 @@ jobs:
         include:
           - platform: 'macos-latest' # for Arm based macs (M1 and above).
             args: '--target aarch64-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
+            mobile_os: ''
           - platform: 'macos-latest' # for Intel based macs.
             args: '--target x86_64-apple-darwin'
+            rust_targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
+            mobile_os: ''
           - platform: 'ubuntu-22.04'
             args: ''
+            rust_targets: ''
+            mobile_os: ''
           - platform: 'windows-latest'
             args: ''
+            rust_targets: ''
+            mobile_os: ''
+          - platform: 'ubuntu-latest'
+            args: '--target aarch64-linux-android'
+            rust_targets: 'aarch64-linux-android'
+            mobile_os: 'android'
+          - platform: 'macos-latest'
+            args: '--target aarch64-apple-ios'
+            rust_targets: 'aarch64-apple-ios'
+            mobile_os: 'ios'
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: setup node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: lts/*
 
       - name: install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_targets }}
 
-      - name: install dependencies (ubuntu only)
-        if: matrix.platform == 'ubuntu-22.04'
+      - name: install dependencies (ubuntu desktop only)
+        if: matrix.mobile_os == '' && matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
+      - name: Setup Java (Android)
+        if: matrix.mobile_os == 'android'
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        if: matrix.mobile_os == 'android'
+        uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699 # v4.0.1
+
+      - name: Install Android NDK and build tools
+        if: matrix.mobile_os == 'android'
+        run: |
+          sdkmanager 'ndk;27.2.12479018' 'build-tools;34.0.0' 'platforms;android-34'
+          echo 'NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018' >> $GITHUB_ENV
+
+      - name: Install cargo-ndk (Android)
+        if: matrix.mobile_os == 'android'
+        run: cargo install cargo-ndk
+
       - name: install frontend dependencies
         run: npm install
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build Android
+        if: matrix.mobile_os == 'android'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run tauri android build -- --target aarch64
+
+      - name: Upload Android build to release
+        if: matrix.mobile_os == 'android'
+        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        with:
+          tag_name: app-v${{ inputs.version }}
+          name: 'App v${{ inputs.version }}'
+          body: 'See the assets to download this version and install.'
+          draft: true
+          prerelease: false
+          files: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+
+      - name: Build iOS
+        if: matrix.mobile_os == 'ios'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run tauri ios build -- --target aarch64
+
+      - name: Upload iOS build to release
+        if: matrix.mobile_os == 'ios'
+        uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3
+        with:
+          tag_name: app-v${{ inputs.version }}
+          name: 'App v${{ inputs.version }}'
+          body: 'See the assets to download this version and install.'
+          draft: true
+          prerelease: false
+          files: src-tauri/gen/apple/**/*.ipa
+
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        if: matrix.mobile_os == ''
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
